@@ -43,7 +43,7 @@ internal static class PluginHostApp
             string outputPath = args.Length > (custom?4:3) ? args[custom?4:3] : "";
             Dictionary<string, object> input = inputPath != "" && File.Exists(inputPath) ? JsonUtil.LoadObject(inputPath) : new Dictionary<string, object>();
             bool sync=action=="Sync"||action=="SyncAuto";
-            int timeout = sync||custom ? 1800 : id==DynamicPluginValues.SsdpPluginId ? 90 : 30;
+            int timeout = sync||custom ? 1800 : ValueTimeout(id);
             string pluginAction = custom?(args.Length>2?args[2]:""):sync ? "sync" : action == "Transform" ? "transform" : action == "Values" ? "get_values" : action;
             // 规格 §5.6：`allow_paid_ai:true` 只在**带一次性同意标记**时才算数。标记只能由 TodoHost 的
             // 确认框注入（TodoApp.PluginConfirmAttention），且绝不下发给插件子进程。没有标记却要求付费
@@ -107,7 +107,8 @@ internal static class PluginHostApp
                     response["import"] = imported;
                     summary = ImportSummary(id, summary, imported);
                 }
-                WriteTerminalState(id,result.Ok?"completed":"failed",result.Ok?1:0,1,result.Ok?summary:result.Error);
+                if (action != "Values" || !RequestSsdpChoice(baseDir,id,result))
+                    WriteTerminalState(id,result.Ok?"completed":"failed",result.Ok?1:0,1,result.Ok?summary:result.Error);
                 if (result.Ok && importsTasks && response.ContainsKey("import")) RefreshTodo(baseDir);
             }
             if (outputPath != "") JsonUtil.SaveAtomic(outputPath, response); else Console.Out.WriteLine(JsonUtil.Serialize(response));
@@ -139,7 +140,7 @@ internal static class PluginHostApp
 
     private static PluginCallResult RefreshAddressProvider(string baseDir,AddressProviderBinding provider)
     {
-        try{PluginCallResult result=PluginRuntime.Invoke(provider.PluginId,"get_values",new Dictionary<string,object>(),"dependency_retry",90,ThrottledProgress(provider.PluginId,baseDir));UpdateValues(baseDir,provider.PluginId,result);WriteJobState(provider.PluginId,result.Ok?"completed":"failed",result.Ok?1:0,1,result.Ok?JsonUtil.String(result.Payload,"summary","地址已更新"):result.Error);return result;}catch(Exception ex){PluginCallResult failed=new PluginCallResult{Ok=false,Error=ex.Message};UpdateValues(baseDir,provider.PluginId,failed);return failed;}
+        try{PluginCallResult result=PluginRuntime.Invoke(provider.PluginId,"get_values",new Dictionary<string,object>(),"dependency_retry",ValueTimeout(provider.PluginId),ThrottledProgress(provider.PluginId,baseDir));UpdateValues(baseDir,provider.PluginId,result);if(!RequestSsdpChoice(baseDir,provider.PluginId,result))WriteJobState(provider.PluginId,result.Ok?"completed":"failed",result.Ok?1:0,1,result.Ok?JsonUtil.String(result.Payload,"summary","地址已更新"):result.Error);return result;}catch(Exception ex){PluginCallResult failed=new PluginCallResult{Ok=false,Error=ex.Message};UpdateValues(baseDir,provider.PluginId,failed);return failed;}
     }
     private static int SyncAll(string baseDir,string trigger)
     {
@@ -172,10 +173,30 @@ internal static class PluginHostApp
     {
         int failures=0;if(!Directory.Exists(PluginPaths.Plugins))return 0;foreach(string root in Directory.GetDirectories(PluginPaths.Plugins))
         {
-            string id=Path.GetFileName(root);try{PluginManifest manifest=PluginRuntime.Resolve(id,true);if(!manifest.Capabilities.Contains("value_provider")||!ValueDue(id))continue;PluginCallResult result=PluginRuntime.Invoke(id,"get_values",new Dictionary<string,object>(),trigger,30,ThrottledProgress(id,baseDir));UpdateValues(baseDir,id,result);if(!result.Ok)failures++;}catch(Exception ex){failures++;UpdateValues(baseDir,id,new PluginCallResult{Ok=false,Error=ex.Message});}
+            string id=Path.GetFileName(root);try{PluginManifest manifest=PluginRuntime.Resolve(id,true);if(!manifest.Capabilities.Contains("value_provider")||!ValueDue(id))continue;PluginCallResult result=PluginRuntime.Invoke(id,"get_values",new Dictionary<string,object>(),trigger,ValueTimeout(id),ThrottledProgress(id,baseDir));UpdateValues(baseDir,id,result);if(!RequestSsdpChoice(baseDir,id,result))WriteTerminalState(id,result.Ok?"completed":"failed",result.Ok?1:0,1,result.Ok?JsonUtil.String(result.Payload,"summary","已完成"):result.Error);if(!result.Ok)failures++;}catch(Exception ex){failures++;UpdateValues(baseDir,id,new PluginCallResult{Ok=false,Error=ex.Message});WriteTerminalState(id,"failed",0,1,ex.Message);}
         }RefreshTodo(baseDir);return failures==0?0:1;
     }
-    private static bool ValueDue(string id){if(!File.Exists(PluginPaths.Values))return true;try{Dictionary<string,object> root=JsonUtil.LoadObject(PluginPaths.Values),providers=JsonUtil.Object(JsonUtil.Get(root,"providers")),provider=JsonUtil.Object(JsonUtil.Get(providers,id));DateTimeOffset expires;return !DateTimeOffset.TryParse(JsonUtil.String(provider,"expires_at",""),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out expires)||DateTimeOffset.Now>=expires;}catch{return true;}}
+    private static bool ValueDue(string id){if(id==DynamicPluginValues.SsdpPluginId&&JobHasState(id,"attention"))return false;if(!File.Exists(PluginPaths.Values))return true;try{Dictionary<string,object> root=JsonUtil.LoadObject(PluginPaths.Values),providers=JsonUtil.Object(JsonUtil.Get(root,"providers")),provider=JsonUtil.Object(JsonUtil.Get(providers,id));DateTimeOffset expires;return !DateTimeOffset.TryParse(JsonUtil.String(provider,"expires_at",""),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out expires)||DateTimeOffset.Now>=expires;}catch{return true;}}
+    private static int ValueTimeout(string id) { return id == DynamicPluginValues.SsdpPluginId ? 180 : 30; }
+
+    private static bool RequestSsdpChoice(string baseDir, string id, PluginCallResult result)
+    {
+        if (id != DynamicPluginValues.SsdpPluginId || result.Ok) return false;
+        var choices = JsonUtil.Array(JsonUtil.Get(result.Payload, "device_choices"));
+        if (choices.Count < 2) return false;
+        WriteJob(id, new Dictionary<string,object> {
+            {"state","attention"},{"message",result.Error},{"device_choices",choices}
+        });
+        var host = Path.Combine(baseDir, "TodoHost.exe");
+        if (File.Exists(host))
+        {
+            try { using (Process.Start(new ProcessStartInfo(host,"PluginConfirmAttention "+id)
+                { UseShellExecute=false, CreateNoWindow=true })) { } }
+            catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+        }
+        return true;
+    }
+
     private static Action<Dictionary<string,object>> ThrottledProgress(string id,string baseDir){DateTime last=DateTime.MinValue;return delegate(Dictionary<string,object> progress){DateTime now=DateTime.UtcNow;int current=JsonUtil.Int(progress,"current",0),total=JsonUtil.Int(progress,"total",0);if(JsonUtil.String(progress,"type","")=="host_start"){WriteJob(id,progress);RefreshTodo(baseDir);return;}if(last!=DateTime.MinValue&&(now-last).TotalMilliseconds<500&&!(total>0&&current>=total))return;last=now;WriteJob(id,progress);RefreshTodo(baseDir);};}
     private static void RefreshTodo(string baseDir)
     {

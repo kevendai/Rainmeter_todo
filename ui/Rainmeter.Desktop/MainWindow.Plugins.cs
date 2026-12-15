@@ -166,6 +166,15 @@ public sealed partial class MainWindow
         if (verb == "") { ShowMessage("此插件由日历按需调用，无需手动执行。"); return; }
         try
         {
+            if (id == "io.github.kevendai.ssdp-server-ip")
+            {
+                using var pending = ReadJson(Path.Combine(pluginDataRoot, "PluginJobs", id + ".json"));
+                if (pending is not null && Value(pending.RootElement, "state") == "attention")
+                {
+                    await ChooseSsdpServerAsync(id, pending.RootElement);
+                    return;
+                }
+            }
             if (id == "io.github.kevendai.arxiv")
             {
                 using var pending = ReadJson(Path.Combine(pluginDataRoot, "PluginJobs", id + ".json"));
@@ -241,9 +250,6 @@ public sealed partial class MainWindow
         });
         var cancelled = false;
         var cancelling = false;
-        var progressVisible = false;
-        var closeWindowRequested = false;
-        dialog.Closed += (_, _) => progressVisible = false;
         async Task CancelAsync()
         {
             if (cancelling || process.HasExited) return;
@@ -278,29 +284,6 @@ public sealed partial class MainWindow
             try { await CancelAsync(); }
             catch (Exception ex) { phase.Text = "取消未完成：" + ex.Message; cancelling = false; }
         };
-        void OnWindowClosing(Microsoft.UI.Windowing.AppWindow sender,
-            Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
-        {
-            // A hidden progress dialog can still be awaiting its worker. It must
-            // not keep an invisible veto over the main window's close button.
-            if (!progressVisible || process.HasExited) return;
-            args.Cancel = true;
-            closeWindowRequested = true;
-            _ = CancelAndReportAsync();
-        }
-        async Task CancelAndReportAsync()
-        {
-            try
-            {
-                await CancelAsync();
-                if (closeWindowRequested && (cancelled || process.HasExited))
-                {
-                    AppWindow.Closing -= OnWindowClosing;
-                    Close();
-                }
-            }
-            catch (Exception ex) { phase.Text = "取消未完成：" + ex.Message; cancelling = false; }
-        }
         async Task ObserveAsync()
         {
             var started = process.StartTime.ToUniversalTime();
@@ -333,11 +316,9 @@ public sealed partial class MainWindow
                 await Task.WhenAny(wait, Task.Delay(500));
             }
         }
-        AppWindow.Closing += OnWindowClosing;
         try
         {
             await Task.Delay(200);
-            progressVisible = true;
             var shown = dialog.ShowAsync();
             await ObserveAsync();
             if (!cancelled) await wait;
@@ -346,8 +327,6 @@ public sealed partial class MainWindow
         }
         finally
         {
-            progressVisible = false;
-            AppWindow.Closing -= OnWindowClosing;
             dialog.Hide();
         }
         using (var finalJob = ReadJson(Path.Combine(pluginDataRoot, "PluginJobs", id + ".json")))
@@ -439,9 +418,45 @@ public sealed partial class MainWindow
         finally { if (acquired) mutex.ReleaseMutex(); }
     }
 
+    private bool ssdpChoiceOpen;
+
+    private async Task ChooseSsdpServerAsync(string id, JsonElement job)
+    {
+        if (ssdpChoiceOpen) return;
+        var options = EditorControl(new ComboBox { PlaceholderText = "请选择服务器" });
+        foreach (var device in Items(job, "device_choices"))
+            options.Items.Add(new ComboBoxItem { Content = Value(device, "ip") + " · " + Value(device, "server"), Tag = device.Clone() });
+        if (options.Items.Count < 2) return;
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(Text("发现多台 iStoreOS，请选择要绑定的服务器。", 14));
+        content.Children.Add(options);
+        var dialog = EditorDialog("选择 SSDP 服务器", content, "确认绑定");
+        dialog.IsPrimaryButtonEnabled = false;
+        options.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = options.SelectedItem is ComboBoxItem;
+        ssdpChoiceOpen = true;
+        try
+        {
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary ||
+                (options.SelectedItem as ComboBoxItem)?.Tag is not JsonElement chosen) return;
+            using var saved = await PluginConfigCommandAsync("UiPluginConfigSave", id, new
+            {
+                values = new { selected_usn = Value(chosen,"usn"), selected_server = Value(chosen,"server"), last_ip = Value(chosen,"ip") }
+            });
+            Render();
+        }
+        catch (Exception ex) { ShowMessage("无法绑定 SSDP 服务器：" + ex.Message); }
+        finally { ssdpChoiceOpen = false; }
+    }
+
     private async Task ShowPendingPluginConfirmationAsync(string id)
     {
         using var job = ReadJson(Path.Combine(pluginDataRoot, "PluginJobs", id + ".json"));
+        if (id == "io.github.kevendai.ssdp-server-ip" && job is not null &&
+            Value(job.RootElement, "state") == "attention")
+        {
+            await ChooseSsdpServerAsync(id, job.RootElement);
+            return;
+        }
         if (job is null || Value(job.RootElement, "state") != "attention" ||
             Value(job.RootElement, "resume_action") == "") return;
         var attention = job.RootElement.TryGetProperty("attention", out var info) ? info : default;
@@ -481,9 +496,9 @@ public sealed partial class MainWindow
                 UseShellExecute = false, CreateNoWindow = true,
                 ArgumentList = { "Cancel", id, choice == ContentDialogResult.Secondary ? "user_declined" : "user_cancelled" }
             }) ?? throw new InvalidOperationException("无法保存本次选择。");
+            if (closeWindow) { Close(); return; }
             await cancelled.WaitForExitAsync();
             if (cancelled.ExitCode != 0) throw new InvalidOperationException("未能保存本次选择。");
-            if (closeWindow) { Close(); return; }
             Render();
             return;
         }

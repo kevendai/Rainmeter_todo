@@ -579,19 +579,39 @@ public sealed partial class MainWindow
                 "显示 " + choices.Items.Count + " / " + devices.Count + " 台设备。";
         }
         systems.SelectionChanged += (_, _) => ApplySystemFilter();
-        var progress = new ProgressBar { Visibility = Visibility.Collapsed };
-        AutomationProperties.SetName(progress, "设备搜索进度");
+        var indicator = new Border
+        {
+            Width = 56, Height = 6, Background = PrimaryFill,
+            CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left
+        };
+        var progress = new Border
+        {
+            Height = 6, Background = EditorField, CornerRadius = new CornerRadius(3),
+            Child = indicator, Visibility = Visibility.Collapsed
+        };
+        var offset = new Microsoft.UI.Xaml.Media.TranslateTransform();
+        indicator.RenderTransform = offset;
+        double position = 0;
+        var animation = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        animation.Tick += (_, _) =>
+        {
+            var travel = Math.Max(0, progress.ActualWidth - indicator.Width);
+            position = (position + 0.025) % 2;
+            offset.X = travel * (1 - Math.Abs(position - 1));
+        };
+        progress.Unloaded += (_, _) => animation.Stop();
         var search = new Button { Content = "搜索设备" };
         search.Click += async (_, _) =>
         {
             search.IsEnabled = false;
             systems.IsEnabled = false;
-            progress.IsIndeterminate = true;
+            position = offset.X = 0;
             progress.Visibility = Visibility.Visible;
+            animation.Start();
             try { await SearchSsdpDevicesAsync(id, edits, systems, devices, ApplySystemFilter, status); }
             finally
             {
-                progress.IsIndeterminate = false;
+                animation.Stop();
                 progress.Visibility = Visibility.Collapsed;
                 systems.IsEnabled = devices.Count > 0;
                 search.IsEnabled = true;

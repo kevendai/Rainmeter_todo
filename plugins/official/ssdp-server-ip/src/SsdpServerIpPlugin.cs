@@ -35,14 +35,28 @@ internal static class SsdpServerIpPlugin
             if(found==null)
             {
                 NetworkRange range=NetworkRange.Parse(Str(config,"scan_ip",""),Str(config,"subnet_mask",""));
-                found=SsdpScanner.Scan(range,usn,scanWait).FirstOrDefault();
+                string system=new SsdpDevice{Server=Str(config,"selected_server","")}.SystemName();
+                if(system=="iStoreOS")
+                {
+                    var devices=SsdpScanner.Scan(range,"",scanWait);
+                    found=devices.FirstOrDefault(d=>String.Equals(d.Usn,usn,StringComparison.OrdinalIgnoreCase));
+                    if(found==null)
+                    {
+                        var candidates=devices.Where(d=>d.SystemName()==system).GroupBy(d=>d.Ip).Select(g=>g.First()).ToList();
+                        if(candidates.Count==1)found=candidates[0];
+                        if(candidates.Count>1)return Result(requestId,false,new Dictionary<string,object>{
+                            {"device_choices",candidates.Select(DeviceObject).ToArray()}
+                        },"发现多台 iStoreOS，请选择要绑定的服务器。");
+                    }
+                }
+                else found=SsdpScanner.Scan(range,usn,scanWait).FirstOrDefault();
                 if(found==null)throw new IOException("未在 "+range.Display+" 找到已选择的 USN；服务器可能已关机、故障或不在当前扫描范围。");
             }
             int ttl=Clamp(Int(config,"ttl",60),30,86400);
             Dictionary<string,object> payload=new Dictionary<string,object>{
                 {"values",new Dictionary<string,object>{{"server_ip",found.Ip},{"server",found.Server},{"usn",found.Usn},{"location",found.Location}}},
                 {"ttl",ttl},{"summary","已找到 SSDP 服务器："+found.Ip},
-                {"config_updates",new Dictionary<string,object>{{"previous_ip",last!=""&&last!=found.Ip?last:Str(config,"previous_ip","")},{"last_ip",found.Ip},{"selected_server",found.Server}}}
+                {"config_updates",new Dictionary<string,object>{{"previous_ip",last!=""&&last!=found.Ip?last:Str(config,"previous_ip","")},{"last_ip",found.Ip},{"selected_server",found.Server},{"selected_usn",found.Usn}}}
             };
             return Result(requestId,true,payload,null);
         }

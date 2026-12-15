@@ -4,13 +4,13 @@
   "description": "私人插件，不随主程序捆绑；仅供需要 SSDP 服务器地址接管的用户手动安装。",
   "channel": "stable",
   "official": true,
-  "version": "1.1.2",
+  "version": "1.1.3",
   "api_version": 1,
   "min_host_version": "2.0.0",
   "capability": "value_provider",
   "permissions": "network",
-  "download": "https://github.com/kevendai/Rainmeter_todo-plugin-registry/releases/download/ssdp-server-ip-v1.1.2/ssdp-server-ip-1.1.2.rwplugin",
-  "sha256": "1573d5430b74020d551e705319c804c818dbe59cdfbf37fb291a0745ec5aef94",
-  "release_notes": "大范围扫描分块限速、双轮探测与接收缓冲加固，减少漏扫。",
+  "download": "https://github.com/kevendai/Rainmeter_todo-plugin-registry/releases/download/ssdp-server-ip-v1.1.3/ssdp-server-ip-1.1.3.rwplugin",
+  "sha256": "f6600cb8c815b9c28fc617e6326dd868c0a6caba78696a716d2c69772c57ad3b",
+  "release_notes": "优先按 USN 匹配。旧标识失效时可自动绑定唯一的 iStoreOS；发现多台时由主程序 2.2.5 弹窗选择。",
   "homepage": "https://github.com/kevendai/Rainmeter_todo-plugin-registry/tree/master/official-plugins/ssdp-server-ip"
 }
